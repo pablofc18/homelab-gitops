@@ -154,10 +154,10 @@ flowchart LR
     T -->|Ingress rule match| S[Service]
     S --> P[Application pod]
     T -.->|no matching rule| X[404]
-    B -.->|localhost:80| R[308 redirect to https]
+    B -.->|localhost:80| R[301/308 redirect to https]
 ```
 
-- Port 80 only redirects: the `web` entrypoint answers every request with a permanent `308` to the same URL over HTTPS, so no service is ever served in plain text. `308` (not `301`) keeps the method and body, so a redirected `POST` stays a `POST`.
+- Port 80 only redirects: the `web` entrypoint answers every request with a permanent redirect to the same URL over HTTPS, so no service is ever served in plain text. Traefik sends `301` for `GET` (the classic code every client understands) and `308` for any other method, because `308` keeps the method and body, so a redirected `POST` stays a `POST`.
 - For hosts without an Ingress rule, Traefik answers `404` over HTTPS, with its built-in self-signed default certificate (no Ingress means no cert-manager certificate). That confirms the path from host to Traefik works.
 - TLS terminates at Traefik. An Ingress with the `cert-manager.io/cluster-issuer: homelab-ca` annotation and a `spec.tls` section makes cert-manager create a `Certificate` (owned by the Ingress) and store it in the Secret named in `spec.tls`, which Traefik serves on port 443. `whoami.localhost` is the reference example.
 - Hostnames use `*.localhost`, which resolves to `127.0.0.1` without DNS (RFC 6761). kind-specific: a real setup would use a real domain and an ACME issuer.
@@ -245,7 +245,7 @@ flowchart LR
 | sops-secrets-operator (decrypt in the cluster) | KSOPS / helm-secrets plugins in ArgoCD's repo-server | Follows ArgoCD's recommendation of destination-cluster secret management: ArgoCD only sees encrypted resources. Needs no changes to the ArgoCD installation (a custom repo-server image or plugin sidecar). |
 | ArgoCD manages itself (`apps/argocd.yaml`), from a kustomization over the upstream `install.yaml` | Installed once by `make up` and upgraded by hand; the official Helm chart | Installed by hand, the running version drifted from the pinned one (v3.5.5 running, v3.5.6 in Git) and Renovate bumps never reached the cluster. Self-managed, a merged bump upgrades ArgoCD and `selfHeal` reverts manual edits to it. Kustomize keeps the upstream manifest that `make up` already used, so the bootstrap and the Application render the same objects (switching to the chart would change labels and immutable selectors); settings go in as patches. `ServerSideApply=true` because the ApplicationSet CRD is too large for client-side apply. No resources-finalizer: deleting the Application orphans ArgoCD instead of uninstalling it. |
 | Retry for dependent apps | Sync waves between Applications | Waves on `Application` resources need a custom health check in `argocd-cm`. Retrying is simpler and self-healing. |
-| HTTP → HTTPS redirect on Traefik's `web` entrypoint | `redirectScheme` middleware per Ingress | Secure by default: no app can forget it, and port 80 never serves content. Permanent `308` keeps the method of redirected API calls. |
+| HTTP → HTTPS redirect on Traefik's `web` entrypoint | `redirectScheme` middleware per Ingress | Secure by default: no app can forget it, and port 80 never serves content. Permanent redirect: `301` for `GET`, `308` (keeps the method) for redirected API calls. |
 | Vaultwarden from plain manifests | Community Helm chart | No official chart, and it is a single container: writing the StatefulSet, PVC and Ingress by hand shows every piece. Renovate already covers images in `manifests/`. |
 | Vaultwarden as a StatefulSet | Deployment with `strategy: Recreate` | `Recreate` only applies to rollouts; when a pod is deleted the ReplicaSet starts a replacement immediately, so two pods briefly share the SQLite volume. The StatefulSet guarantees at most one. |
 | Existing PVC as a plain volume | `volumeClaimTemplates` | A template would create a new, empty claim owned by the StatefulSet controller instead of ArgoCD. One SQLite replica never needs a claim per pod. |
