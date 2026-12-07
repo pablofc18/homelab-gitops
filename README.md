@@ -127,7 +127,7 @@ make up
 make status
 ```
  
-Verify the ingress is listening. Plain HTTP is always redirected to HTTPS (`308`), and a `404` from Traefik is the expected response for unknown hosts (`-k` because an unknown host gets Traefik's self-signed default certificate):
+Verify the ingress is listening. Plain HTTP is always redirected to HTTPS (`301` for `GET`, `308` for other methods), and a `404` from Traefik is the expected response for unknown hosts (`-k` because an unknown host gets Traefik's self-signed default certificate):
  
 ```bash
 curl -i http://localhost
