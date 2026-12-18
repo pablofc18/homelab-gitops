@@ -99,3 +99,12 @@ misconfigurations:
     statement: >-
       The ApplicationSet controller reads Secrets cluster-wide for cluster and SCM generator
       credentials (read-only: get/list/watch). Not used yet, and upstream's RBAC has no switch.
+  - id: KSV-0109
+    paths:
+      - kube-prometheus-stack.yaml
+    statement: >-
+      False positive on the Grafana chart's ConfigMap kube-prometheus-stack-grafana-sidecar-reload
+      (kube-prometheus-stack 96.x). Trivy matches the PASSWORD variable name inside the sidecar's
+      reload script, which only reads the admin password from the pod environment to call Grafana's
+      reload API; no secret value is stored in the ConfigMap. The ignore is file-wide: re-check
+      with `trivy config` without --ignorefile when the chart or values change.
