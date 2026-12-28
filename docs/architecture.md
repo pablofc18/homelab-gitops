@@ -54,6 +54,34 @@ Host (Docker)
 - Only the control-plane node publishes ports 80 and 443 to the host (`extraPortMappings`). That is why Traefik is scheduled there.
 - The control-plane node carries the label `ingress-ready=true`, which Traefik's `nodeSelector` matches.
 
+### Node addresses and host reboots
+
+Every node owns a pod range (`spec.podCIDR`, a `/24`), and kindnet, kind's CNI plugin, writes it to `/etc/cni/net.d/10-kindnet.conflist` on the node. containerd takes the address of each new pod from the range in that file.
+
+kind-specific: Docker hands out container addresses again on every host reboot, so the nodes can swap them, and kindnet recognises its own `Node` object **by address**. The two together can break the pod network:
+
+```mermaid
+sequenceDiagram
+    participant D as Docker
+    participant K as kubelet (worker)
+    participant N as kindnet (worker)
+    participant F as CNI config file
+    participant P as Pods (worker)
+
+    Note over D,P: Reboot 1: the addresses move
+    D->>K: worker gets a new address
+    K->>N: started with the old address, still in the Node object
+    N->>N: the old address now belongs to worker2: "I am worker2"
+    N->>F: writes worker2's pod range
+    Note over D,P: Reboot 2: even if nothing moves
+    F->>P: pods start before kindnet corrects the file
+    P->>P: addresses from worker2's range, some duplicated
+```
+
+Cluster DNS and every site can fail this way while ArgoCD still shows everything as `Synced` and `Healthy`: the objects match Git, and the kubelet probes each pod from inside its own node.
+
+`make up` avoids it with `make pin-node-ips` (`scripts/node-network.sh`), which reconnects each node to the Docker network with a fixed address. With an address that never changes, the one kindnet starts with is always right. The addresses are the last ones of the network, because Docker hands out the lowest free one: a node whose address was taken by another container would not start. The script also deletes the old CNI config before restarting the nodes, so the same command repairs a cluster that is already broken.
+
 ## 4. Bootstrap flow
 
 What `make up` does, in order:
@@ -68,6 +96,7 @@ sequenceDiagram
 
     Me->>Kind: create cluster (bootstrap/kind-config.yaml)
     Kind-->>K8s: 3 nodes ready
+    Me->>Kind: make pin-node-ips: restart the nodes with fixed addresses
     Me->>K8s: create namespace argocd
     Me->>K8s: apply ArgoCD (kustomize build manifests/argocd)
     Me->>K8s: wait for argocd-server available
@@ -232,6 +261,7 @@ flowchart LR
 | Decision | Alternative | Reasoning |
 |---|---|---|
 | kind | k3s on VMs, minikube | Fastest to create and destroy; ideal for iterating. Less persistent across reboots. VM-based k3s is planned as phase 2. |
+| Node addresses fixed by a script (`make pin-node-ips`) | Deleting the misplaced pods after each reboot; replacing kindnet with another CNI plugin | kind has no option for fixed node addresses. Deleting pods treats the symptom and has to be repeated. Another CNI plugin would be one more component to run and a cluster rebuild. Phase 2 (k3s on VMs) makes it unnecessary. |
 | ArgoCD | Flux | Widely used, strong UI that helps while learning. |
 | App-of-apps | ApplicationSet | Simpler to understand first; ApplicationSet can be adopted later. |
 | Traefik | ingress-nginx | ingress-nginx was retired by the Kubernetes project in March 2026 and is no longer maintained. |
@@ -267,7 +297,9 @@ flowchart LR
 |---|---|---|
 | Someone edits a resource with `kubectl` | ArgoCD reverts it (`selfHeal`) | None needed |
 | A file is deleted from `apps/` | The app and its resources are pruned | Restore the file via Git |
-| Host reboot | Port-forwards stop; kind node containers may not restart cleanly | `docker start` the node containers, or `make destroy && make up` |
+| Host reboot | Port-forwards stop; Docker restarts the nodes with the same fixed addresses and the pods come back by themselves | None needed; verify with `make check-network` |
+| Pods with addresses from another node's range (`make check-network` fails) | DNS and all sites time out while ArgoCD shows everything `Healthy`, see [section 3](#node-addresses-and-host-reboots) | `make pin-node-ips` |
+| Node containers stopped after a reboot | The API server or some pods are unavailable | `make pin-node-ips` starts them, or `make destroy && make up` |
 | Cluster is destroyed | All in-cluster state is lost | `make up` rebuilds everything from Git |
 | Bad commit breaks an app | App becomes `Degraded` or `OutOfSync` | `git revert` and push |
 | Vaultwarden pod deleted or restarted | `vaultwarden-0` is recreated on the same node with the same volume; data is kept | None needed |
