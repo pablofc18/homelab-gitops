@@ -31,7 +31,8 @@ Because the goal is learning, **explaining matters as much as the result**:
 | `manifests/<app>/` | Raw manifests / extra values referenced by an app in `apps/`. |
 | `tests/prometheus/` | `promtool` unit tests for the `PrometheusRule`s in `manifests/`. Not deployed. |
 | `docs/architecture.md` | Detailed design, flows, trade-offs. |
-| `Makefile` | `up`, `destroy`, `status`, `argocd-ui`, `argocd-password`. |
+| `scripts/node-network.sh` | Fixes the Docker addresses of the kind nodes (`make pin-node-ips`, run by `make up`) and checks pod addresses (`make check-network`). Why: section 3 of `docs/architecture.md`. |
+| `Makefile` | `up`, `destroy`, `status`, `pin-node-ips`, `check-network`, `argocd-ui`, `argocd-password`. |
 
 Current state: `apps/argocd.yaml` (ArgoCD itself from `manifests/argocd/`, with `ServerSideApply=true` and no resources-finalizer, so deleting the app orphans ArgoCD instead of uninstalling it; ArgoCD settings such as `argocd-cm` go there as kustomize patches) and `apps/traefik.yaml`, `apps/cert-manager.yaml` (controller and CRDs) and `apps/cert-manager-issuers.yaml` (local CA: `selfsigned` → `homelab-ca` Certificate → `homelab-ca` ClusterIssuer, manifests in `manifests/cert-manager-issuers/`) and `apps/whoami.yaml` (smoke test for ingress + TLS at `https://whoami.localhost`; use `manifests/whoami/` as the reference for plain manifests: pinned image digest, restricted securityContext, resources, `cert-manager.io/cluster-issuer` annotation on the Ingress) and `apps/kube-prometheus-stack.yaml` (Prometheus, Alertmanager, node-exporter, kube-state-metrics and Grafana at `https://grafana.localhost` in namespace `monitoring`; Grafana uses a namespaced Role, so its dashboards must be ConfigMaps in `monitoring`; kind-unreachable control-plane targets disabled) and `apps/monitoring.yaml` (own resources for the monitoring stack in `manifests/monitoring/`: the Grafana admin `SopsSecret` and dashboards as ConfigMaps labelled `grafana_dashboard: "1"`, e.g. `dashboard-traefik-services.yaml` with per-service SLIs from Traefik metrics, and `PrometheusRule`s labelled `release: kube-prometheus-stack`, e.g. `slo-availability.yaml` and `slo-latency.yaml` with burn-rate alerts) and `apps/sops-secrets-operator.yaml` (decrypts `SopsSecret`s with the age key from Secret `sops-age-key`) and `apps/vaultwarden.yaml` (first stateful app at `https://vaultwarden.localhost`; use `manifests/vaultwarden/` as the reference for stateful apps: single-replica StatefulSet on a PVC declared in Git, admin token as an Argon2id hash in a `SopsSecret`, signups closed; test data only, no backups yet) and `apps/gitea.yaml` (Gitea chart at `https://gitea.localhost` with SQLite instead of the chart's PostgreSQL HA/Valkey defaults, `strategy: Recreate`, HTTPS clone only) with its companion `apps/gitea-secrets.yaml` (admin `SopsSecret` in `manifests/gitea-secrets/`). Traefik redirects all HTTP to HTTPS on the `web` entrypoint, so every new Ingress needs TLS. `apps/` must only contain apps that are really deployed: add a file when the app is implemented, not as a placeholder.
 
@@ -72,8 +73,10 @@ Use `apps/traefik.yaml` as the reference template.
 ## Common commands
 
 ```bash
-make up                 # create kind cluster, install ArgoCD, apply root app
+make up                 # create kind cluster, fix node addresses, install ArgoCD, apply root app
 make status             # nodes, ArgoCD applications, all pods
+make check-network      # read-only: pods with an address outside their node's range (run after a host reboot)
+make pin-node-ips       # restart the nodes with fixed addresses; also the repair when check-network fails
 make argocd-password    # initial admin password
 make sops-key           # load the local age private key into the cluster (also run by make up)
 make argocd-ui          # port-forward UI to https://localhost:8080
@@ -83,7 +86,7 @@ curl -ik https://localhost  # expect 404 from Traefik for unknown hosts
 curl --cacert homelab-ca.crt https://whoami.localhost  # TLS end to end (CA from Secret homelab-ca in cert-manager)
 ```
 
-Read-only inspection is always fine (`kubectl get/describe/logs`, `argocd app get`, `helm template`, `helm show values`). Before running anything that mutates the cluster or the host (`make up`, `make destroy`, `docker`/`kind` operations), say what it will do. `make destroy` is cheap but loses all in-cluster state.
+Read-only inspection is always fine (`kubectl get/describe/logs`, `argocd app get`, `helm template`, `helm show values`). Before running anything that mutates the cluster or the host (`make up`, `make pin-node-ips`, `make destroy`, `docker`/`kind` operations), say what it will do. `make destroy` is cheap but loses all in-cluster state.
 
 ## Validating changes (before pushing)
 

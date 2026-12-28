@@ -31,7 +31,7 @@ flowchart LR
  
 **How it works**
  
-1. `make up` creates the kind cluster, installs ArgoCD and applies the `root` Application. From then on ArgoCD manages itself too (`apps/argocd.yaml`), so upgrading it is a commit like any other.
+1. `make up` creates the kind cluster, fixes the node addresses, installs ArgoCD and applies the `root` Application. From then on ArgoCD manages itself too (`apps/argocd.yaml`), so upgrading it is a commit like any other.
 2. `root` watches the `apps/` folder of this repo. Every YAML in it is itself an ArgoCD `Application`.
 3. ArgoCD keeps the cluster in sync with Git (`automated`, `prune`, `selfHeal`). Manual changes in the cluster are reverted.
 4. Adding a new service = adding a YAML in `apps/`, commit and push.
@@ -81,7 +81,7 @@ homelab-gitops/
 │   ├── vaultwarden/
 │   └── whoami/
 ├── tests/prometheus/        # Unit tests for the Prometheus rules (promtool)
-├── scripts/                 # CI helpers: tool install, manifest validation, rule tests
+├── scripts/                 # Node address pinning; CI helpers: tool install, manifest validation, rule tests
 ├── .github/workflows/       # CI (lint.yaml)
 ├── docs/                    # Extra documentation
 ├── Makefile
@@ -213,6 +213,22 @@ Self-hosted Git service at <https://gitea.localhost>, backed by SQLite on a Pers
   git -c http.sslCAInfo=homelab-ca.crt clone https://gitea.localhost/<user>/<repo>.git
   ```
  
+### After a host reboot
+
+Docker starts the node containers again by itself. Give the pods a couple of minutes, then check their network, because ArgoCD can show every app as `Synced` and `Healthy` while no pod can reach another:
+
+```bash
+make check-network
+```
+
+If it reports a problem, or the nodes did not start, repair it:
+
+```bash
+make pin-node-ips
+```
+
+A cluster created before `make up` fixed the node addresses needs `make pin-node-ips` once. It restarts the nodes, so every app is down for a minute or two; data on volumes is kept. The cause is explained in [docs/architecture.md](docs/architecture.md#node-addresses-and-host-reboots).
+
 ### Tear down
  
 ```bash
@@ -225,9 +241,11 @@ The cluster is disposable by design: everything can be rebuilt from this repo wi
  
 | Target | Description |
 |---|---|
-| `make up` | Create the cluster, install ArgoCD and apply the root app |
+| `make up` | Create the cluster, fix its node addresses, install ArgoCD and apply the root app |
 | `make destroy` | Delete the cluster |
 | `make status` | Show nodes, ArgoCD applications and all pods |
+| `make check-network` | Check that every pod has an address from its own node's range (read-only) |
+| `make pin-node-ips` | Restart the nodes with fixed Docker addresses; also repairs a cluster that fails `make check-network` |
 | `make argocd-ui` | Port-forward the ArgoCD UI to `localhost:8080` |
 | `make argocd-password` | Print the initial ArgoCD admin password |
 | `make sops-key` | Load the local age private key into the cluster (also run by `make up`) |
@@ -246,7 +264,7 @@ The cluster is disposable by design: everything can be rebuilt from this repo wi
 
 ## Known limitations
  
-- kind clusters are meant for development, not for staying up across reboots. After a reboot the node containers may need to be started again, or the cluster recreated with `make destroy && make up`.
+- kind clusters are meant for development, not for staying up across reboots. `make up` fixes the node addresses so that pods keep a working network after one. If the sites do not answer after a reboot, see [After a host reboot](#after-a-host-reboot).
 - Vaultwarden and Gitea data live on kind's local-path storage: a directory inside one node container, deleted with the PVC or by `make destroy`, and with no backups yet. Do not store real passwords or repositories in them until backups are in place.
 - SLO alerts have no Alertmanager receiver, so they only show up in Grafana (*Alerting* → *Alert rules*) and nobody gets notified. Prometheus has no persistent volume either, so recreating its pod empties the SLO windows.
 
