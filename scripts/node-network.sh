@@ -129,7 +129,7 @@ pin() {
   done
   docker start "${nodes[@]}" >/dev/null
 
-  # This one time the address did change, so kindnet may be running with the previous one. It
+  # The first run changes the addresses, so kindnet may be running with the previous one. It
   # only reads it at start: replace it once the Node objects have the fixed addresses.
   wait_until nodes_report_fixed_addresses
   kube delete pod -n kube-system -l app=kindnet --request-timeout=0 --timeout=60s >/dev/null
