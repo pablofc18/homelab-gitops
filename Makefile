@@ -2,7 +2,7 @@ CLUSTER_NAME := homelab
 # age private key used by sops-secrets-operator to decrypt SopsSecrets. Never commit it.
 SOPS_AGE_KEY_FILE ?= $(HOME)/.config/sops/age/keys.txt
 
-.PHONY: up destroy status pin-node-ips check-network argocd-ui argocd-password sops-key lint validate scan test-rules
+.PHONY: up destroy status pin-node-ips check-network argocd-ui argocd-password sops-key lint validate scan test-rules test-node-network
 
 # ArgoCD is installed from the same manifests that apps/argocd.yaml keeps in sync afterwards:
 # after this first install, ArgoCD manages itself.
@@ -57,3 +57,6 @@ scan:
 
 test-rules:
 	./scripts/test-prometheus-rules.sh
+
+test-node-network:
+	./scripts/test-node-network.sh

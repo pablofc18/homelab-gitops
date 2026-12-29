@@ -31,7 +31,7 @@ Because the goal is learning, **explaining matters as much as the result**:
 | `manifests/<app>/` | Raw manifests / extra values referenced by an app in `apps/`. |
 | `tests/prometheus/` | `promtool` unit tests for the `PrometheusRule`s in `manifests/`. Not deployed. |
 | `docs/architecture.md` | Detailed design, flows, trade-offs. |
-| `scripts/node-network.sh` | Fixes the Docker addresses of the kind nodes (`make pin-node-ips`, run by `make up`) and checks pod addresses (`make check-network`). Why: section 3 of `docs/architecture.md`. |
+| `scripts/node-network.sh` | Fixes the Docker addresses of the kind nodes (`make pin-node-ips`, run by `make up`) and checks pod addresses (`make check-network`), tested by `scripts/test-node-network.sh`. Why: section 3 of `docs/architecture.md`. |
 | `Makefile` | `up`, `destroy`, `status`, `pin-node-ips`, `check-network`, `argocd-ui`, `argocd-password`. |
 
 Current state: `apps/argocd.yaml` (ArgoCD itself from `manifests/argocd/`, with `ServerSideApply=true` and no resources-finalizer, so deleting the app orphans ArgoCD instead of uninstalling it; ArgoCD settings such as `argocd-cm` go there as kustomize patches) and `apps/traefik.yaml`, `apps/cert-manager.yaml` (controller and CRDs) and `apps/cert-manager-issuers.yaml` (local CA: `selfsigned` → `homelab-ca` Certificate → `homelab-ca` ClusterIssuer, manifests in `manifests/cert-manager-issuers/`) and `apps/whoami.yaml` (smoke test for ingress + TLS at `https://whoami.localhost`; use `manifests/whoami/` as the reference for plain manifests: pinned image digest, restricted securityContext, resources, `cert-manager.io/cluster-issuer` annotation on the Ingress) and `apps/kube-prometheus-stack.yaml` (Prometheus, Alertmanager, node-exporter, kube-state-metrics and Grafana at `https://grafana.localhost` in namespace `monitoring`; Grafana uses a namespaced Role, so its dashboards must be ConfigMaps in `monitoring`; kind-unreachable control-plane targets disabled) and `apps/monitoring.yaml` (own resources for the monitoring stack in `manifests/monitoring/`: the Grafana admin `SopsSecret` and dashboards as ConfigMaps labelled `grafana_dashboard: "1"`, e.g. `dashboard-traefik-services.yaml` with per-service SLIs from Traefik metrics, and `PrometheusRule`s labelled `release: kube-prometheus-stack`, e.g. `slo-availability.yaml` and `slo-latency.yaml` with burn-rate alerts) and `apps/sops-secrets-operator.yaml` (decrypts `SopsSecret`s with the age key from Secret `sops-age-key`) and `apps/vaultwarden.yaml` (first stateful app at `https://vaultwarden.localhost`; use `manifests/vaultwarden/` as the reference for stateful apps: single-replica StatefulSet on a PVC declared in Git, admin token as an Argon2id hash in a `SopsSecret`, signups closed; test data only, no backups yet) and `apps/gitea.yaml` (Gitea chart at `https://gitea.localhost` with SQLite instead of the chart's PostgreSQL HA/Valkey defaults, `strategy: Recreate`, HTTPS clone only) with its companion `apps/gitea-secrets.yaml` (admin `SopsSecret` in `manifests/gitea-secrets/`). Traefik redirects all HTTP to HTTPS on the `web` entrypoint, so every new Ingress needs TLS. `apps/` must only contain apps that are really deployed: add a file when the app is implemented, not as a placeholder.
@@ -75,8 +75,8 @@ Use `apps/traefik.yaml` as the reference template.
 ```bash
 make up                 # create kind cluster, fix node addresses, install ArgoCD, apply root app
 make status             # nodes, ArgoCD applications, all pods
-make check-network      # read-only: pods with an address outside their node's range (run after a host reboot)
-make pin-node-ips       # restart the nodes with fixed addresses; also the repair when check-network fails
+make check-network      # read-only: waits for the cluster to start, then finds addresses outside their node's range (run after a host reboot)
+make pin-node-ips       # restart the nodes with fixed addresses; also the repair when check-network recommends it
 make argocd-password    # initial admin password
 make sops-key           # load the local age private key into the cluster (also run by make up)
 make argocd-ui          # port-forward UI to https://localhost:8080
@@ -90,12 +90,13 @@ Read-only inspection is always fine (`kubectl get/describe/logs`, `argocd app ge
 
 ## Validating changes (before pushing)
 
-CI (`.github/workflows/lint.yaml`) runs on every PR and push to `main`; all four jobs are required checks on `main` (ruleset `protect_main`, branches must be up to date before merging):
+CI (`.github/workflows/lint.yaml`) runs on every PR and push to `main`; the first four jobs are required checks on `main` (ruleset `protect_main`, branches must be up to date before merging):
 
 - `yamllint`: `yamllint --strict` with the rules in `.yamllint`.
 - `kubeconform`: `scripts/validate-manifests.sh` first fails on any unencrypted `manifests/**/*.sops.yaml`, then validates the Applications against the ArgoCD CRD schema, renders every Helm-based app with `helm template` (same chart, version and inline values ArgoCD uses), builds every `path` app that has a `kustomization.yaml` with `kustomize build`, bundles every other `path` app from `manifests/` into one file, and validates the output with `kubeconform -strict`. Custom resources are validated with schemas from the datreeio CRDs-catalog. CRD definitions are skipped (no upstream schema).
 - `trivy`: scans the same rendered manifests with `trivy config` and fails on HIGH/CRITICAL findings. Accepted risks live in `.trivyignore.yaml`, each scoped to one app's rendered file and with a `statement` explaining why. Never add an ignore without that justification; prefer fixing the values.
 - `promtool`: `scripts/test-prometheus-rules.sh` extracts every `PrometheusRule` in `manifests/`, runs `promtool check rules` and the unit tests in `tests/prometheus/*.test.yaml`, which feed simulated series to the rules and assert which alerts fire. A new or changed rule needs a test there, not in `manifests/` (ArgoCD would try to apply it).
+- `node-network`: `scripts/test-node-network.sh` runs `scripts/node-network.sh check` against recorded readings of a starting, broken and stopped cluster and asserts when it recommends `make pin-node-ips`. It needs no cluster.
 
 Tool versions for CI are pinned in `scripts/ci-install-tools.sh` (Trivy is installed as a checksum-verified binary, not via a third-party action).
 
@@ -106,6 +107,7 @@ make lint       # or: uvx yamllint@1.37.1 --strict .
 make validate
 make scan
 make test-rules
+make test-node-network
 ```
 
 If you add an app whose source type the script does not handle, extend the script so it stays covered.
