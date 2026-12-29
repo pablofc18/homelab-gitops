@@ -82,6 +82,12 @@ Cluster DNS and every site can fail this way while ArgoCD still shows everything
 
 `make up` avoids it with `make pin-node-ips` (`scripts/node-network.sh`), which reconnects each node to the Docker network with a fixed address. With an address that never changes, the one kindnet starts with is always right. The addresses are the last ones of the network, because Docker hands out the lowest free one: a node whose address was taken by another container would not start. The script also deletes the old CNI config before restarting the nodes, so the same command repairs a cluster that is already broken.
 
+`make check-network` finds the problem. A cluster that is still starting is not a broken one, and the repair takes every site down, so the check only trusts what belongs to the current start:
+
+- The API server refuses connections, or answers `Forbidden`, until it has loaded its data. That says nothing about addresses, so the check waits.
+- The CNI config file on a node is the one from before the restart until kindnet writes it again, about 20 seconds after the node starts. The check compares the two times and waits for the new file.
+- The API can still show a pod's address from before the restart. The check asks containerd on each node instead.
+
 ## 4. Bootstrap flow
 
 What `make up` does, in order:
@@ -250,7 +256,7 @@ flowchart LR
 | `manifests/argocd/` | ArgoCD's own installation (kustomization) | `make up` once, then ArgoCD (`apps/argocd.yaml`) |
 | `manifests/` | Raw manifests and values used by apps | ArgoCD |
 | `tests/prometheus/` | `promtool` unit tests for the `PrometheusRule`s | CI only, never deployed |
-| `scripts/`, `.github/workflows/` | CI: tool install, render + validate + scan, rule tests | GitHub Actions and `make lint/validate/scan/test-rules` |
+| `scripts/`, `.github/workflows/` | CI: tool install, render + validate + scan, rule and script tests | GitHub Actions and `make lint/validate/scan/test-rules/test-node-network` |
 | `renovate.json` | Version bump PRs | Renovate |
 | `docs/` | Documentation | n/a |
 
@@ -297,9 +303,9 @@ flowchart LR
 |---|---|---|
 | Someone edits a resource with `kubectl` | ArgoCD reverts it (`selfHeal`) | None needed |
 | A file is deleted from `apps/` | The app and its resources are pruned | Restore the file via Git |
-| Host reboot | Port-forwards stop; Docker restarts the nodes with the same fixed addresses and the pods come back by themselves | None needed; verify with `make check-network` |
-| Pods with addresses from another node's range (`make check-network` fails) | DNS and all sites time out while ArgoCD shows everything `Healthy`, see [section 3](#node-addresses-and-host-reboots) | `make pin-node-ips` |
-| Node containers stopped after a reboot | The API server or some pods are unavailable | `make pin-node-ips` starts them, or `make destroy && make up` |
+| Host reboot | Port-forwards stop; once Docker runs, it restarts the nodes with the same fixed addresses and the pods come back by themselves | None needed; `make check-network` waits for the start and verifies it |
+| Pods with addresses from another node's range (`make check-network` recommends the repair) | DNS and all sites time out while ArgoCD shows everything `Healthy`, see [section 3](#node-addresses-and-host-reboots) | `make pin-node-ips` |
+| Node containers stopped after a reboot | The API server or some pods are unavailable | `docker start` with the nodes `make check-network` names, or `make destroy && make up` |
 | Cluster is destroyed | All in-cluster state is lost | `make up` rebuilds everything from Git |
 | Bad commit breaks an app | App becomes `Degraded` or `OutOfSync` | `git revert` and push |
 | Vaultwarden pod deleted or restarted | `vaultwarden-0` is recreated on the same node with the same volume; data is kept | None needed |

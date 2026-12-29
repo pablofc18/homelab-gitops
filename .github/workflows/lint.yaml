@@ -57,3 +57,11 @@ jobs:
 
       - name: Check and unit test Prometheus rules
         run: ./scripts/test-prometheus-rules.sh
+
+  node-network:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Test the node network check
+        run: ./scripts/test-node-network.sh

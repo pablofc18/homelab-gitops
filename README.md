@@ -50,7 +50,7 @@ flowchart LR
 | [SOPS](https://github.com/getsops/sops) + [age](https://github.com/FiloSottile/age) | Secrets encrypted in Git, decrypted in the cluster by [sops-secrets-operator](https://github.com/isindir/sops-secrets-operator) |
 | [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) | Prometheus, Alertmanager, Grafana, node-exporter, kube-state-metrics |
 | [Vaultwarden](https://github.com/dani-garcia/vaultwarden), [Gitea](https://about.gitea.com/) | First real (stateful) applications |
-| GitHub Actions | CI: `yamllint`, `kubeconform`, Trivy and `promtool` on every PR |
+| GitHub Actions | CI: `yamllint`, `kubeconform`, Trivy, `promtool` and a script test on every PR |
 | [Renovate](https://docs.renovatebot.com/) | Automated version bump PRs for charts, images, actions and tools |
 | Make | Single-command bootstrap and teardown |
  
@@ -81,7 +81,7 @@ homelab-gitops/
 │   ├── vaultwarden/
 │   └── whoami/
 ├── tests/prometheus/        # Unit tests for the Prometheus rules (promtool)
-├── scripts/                 # Node address pinning; CI helpers: tool install, manifest validation, rule tests
+├── scripts/                 # Node address pinning; CI helpers: tool install, manifest validation, rule and script tests
 ├── .github/workflows/       # CI (lint.yaml)
 ├── docs/                    # Extra documentation
 ├── Makefile
@@ -215,13 +215,15 @@ Self-hosted Git service at <https://gitea.localhost>, backed by SQLite on a Pers
  
 ### After a host reboot
 
-Docker starts the node containers again by itself. Give the pods a couple of minutes, then check their network, because ArgoCD can show every app as `Synced` and `Healthy` while no pod can reach another:
+Docker starts the node containers when it starts itself. If only its socket is enabled (`systemctl is-enabled docker.service` says `disabled`), that is not at boot but at the first `docker` command, and every site is down until then. `sudo systemctl enable docker.service` makes it start at boot.
+
+Check the pod network, because ArgoCD can show every app as `Synced` and `Healthy` while no pod can reach another. This also starts Docker if nothing has yet:
 
 ```bash
 make check-network
 ```
 
-If it reports a problem, or the nodes did not start, repair it:
+It waits up to three minutes for a cluster that is still starting. If that is not enough it says so, and there is nothing to repair yet: run it again later. If a node is stopped, it prints the command that starts it. Only when a node or pod has a wrong address does it recommend the repair:
 
 ```bash
 make pin-node-ips
@@ -244,8 +246,8 @@ The cluster is disposable by design: everything can be rebuilt from this repo wi
 | `make up` | Create the cluster, fix its node addresses, install ArgoCD and apply the root app |
 | `make destroy` | Delete the cluster |
 | `make status` | Show nodes, ArgoCD applications and all pods |
-| `make check-network` | Check that every pod has an address from its own node's range (read-only) |
-| `make pin-node-ips` | Restart the nodes with fixed Docker addresses; also repairs a cluster that fails `make check-network` |
+| `make check-network` | Wait for the cluster to start, then check that every pod has an address from its own node's range (read-only) |
+| `make pin-node-ips` | Restart the nodes with fixed Docker addresses; also repairs the wrong addresses `make check-network` finds |
 | `make argocd-ui` | Port-forward the ArgoCD UI to `localhost:8080` |
 | `make argocd-password` | Print the initial ArgoCD admin password |
 | `make sops-key` | Load the local age private key into the cluster (also run by `make up`) |
@@ -253,6 +255,7 @@ The cluster is disposable by design: everything can be rebuilt from this repo wi
 | `make validate` | Render all apps and validate them with `kubeconform` |
 | `make scan` | Render all apps and scan them with Trivy (fails on HIGH/CRITICAL) |
 | `make test-rules` | Check the Prometheus rules and run their unit tests with `promtool` |
+| `make test-node-network` | Test what `make check-network` concludes about a starting, broken or stopped cluster (needs no cluster) |
  
 ## Design decisions
  
